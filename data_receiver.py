@@ -345,6 +345,59 @@ def start_live_receiver(
     return _live_buffer, _tcp_receiver
 
 
+def start_serial_receiver(
+    db:       VFDatabase,
+    port:     str,
+    baudrate: int = 115200,
+) -> tuple[LiveBuffer, "object"]:
+    """
+    Start the VitalFlow RS232 receiver (RJ45 console port -> RJ45-to-RS232 cable
+    -> null-modem adapter -> RS232-to-USB adapter -> Raspberry Pi).
+    Protocol: see vf_serial.py (VitalFlow IFU, Appendix B). Read-only.
+
+    The raw bytes are also saved to <data dir>/serial_raw_<time>.bin (set the
+    environment variable VF_SERIAL_RAWLOG=off to disable) so that a recording can
+    be re-analysed with serial_capture.py --decode.
+    """
+    global _tcp_receiver, _live_buffer, _tcp_stop_event
+    import vf_serial
+
+    if not vf_serial.serial_available():
+        raise RuntimeError("pyserial is not installed: run  pip install pyserial")
+
+    if _tcp_receiver and _tcp_receiver.is_alive():
+        logger.info("Receiver already running")
+        return _live_buffer, _tcp_receiver
+
+    now = datetime.now()
+    rawlog = None
+    if os.environ.get("VF_SERIAL_RAWLOG", "on").lower() != "off":
+        data_dir = Path(os.environ.get("VF_DB_PATH", "data/vf.db")).parent
+        rawlog = str(data_dir / f"serial_raw_{now:%Y%m%d_%H%M%S}.bin")
+
+    session_id = db.insert_session(
+        case_id="LIVE",
+        filename=f"live_serial_{now:%Y%m%d_%H%M%S}",
+        row_count=0,
+        time_start=now.isoformat(),
+        time_end=None,
+        provenance={"mode": "live_serial", "port": port, "baudrate": baudrate},
+    )
+
+    _live_buffer    = LiveBuffer(db, session_id)
+    _tcp_stop_event = threading.Event()
+    _tcp_receiver   = vf_serial.SerialReceiver(
+        _live_buffer, port, _tcp_stop_event, baudrate=baudrate, rawlog_path=rawlog)
+    _tcp_receiver.start()
+    logger.info("Serial receiver started on %s (session %d)", port, session_id)
+    return _live_buffer, _tcp_receiver
+
+
+def get_live_receiver():
+    """Return the running receiver thread (serial or TCP), or None."""
+    return _tcp_receiver
+
+
 def stop_live_receiver() -> None:
     """Gracefully stop the TCP receiver thread."""
     global _tcp_stop_event

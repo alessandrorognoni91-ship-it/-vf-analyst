@@ -1,5 +1,6 @@
-streamlit>=1.35.0
-pandas>=2.0.0
-numpy>=1.26.0
-plotly>=5.20.0
-scikit-learn>=1.4.0
+streamlit==1.67.0
+pandas==3.1.1
+numpy==2.5.5
+plotly==7.1.0
+scikit-learn==1.9.1
+pyserial==3.5

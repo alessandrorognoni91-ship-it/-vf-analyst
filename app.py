@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
+from datetime import datetime
 from typing import Optional
 
 import numpy as np
@@ -27,6 +29,13 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import os
 import streamlit as st
+
+# Base font size in px (browser default 16). Larger on the Raspberry monitor.
+# Override with the environment variable VF_FONT_PX.
+try:
+    UI_FONT_PX = int(os.environ.get("VF_FONT_PX", "19"))
+except ValueError:
+    UI_FONT_PX = 19
 
 from config import MEASUREMENT_COLS, DISPLAY_LABELS
 from data_loader import load_csv
@@ -44,8 +53,10 @@ from hl7_fhir import (
 )
 from data_receiver import (
     start_live_receiver, start_simulated_receiver, start_usb_watcher,
+    start_serial_receiver, get_live_receiver,
     get_live_buffer, get_usb_watcher, LiveBuffer,
 )
+import vf_serial as vser
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Page config
@@ -137,13 +148,46 @@ DEFAULT_TREND_PARAMS = ["flow_rate_lpm", "pressure_delta_mmhg", "sat_pre_pct", "
 def _inject_css() -> None:
     st.markdown(f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap');
-
-/* Global typography */
+/* Global typography (system fonts: works offline on the Raspberry) */
+html {{ font-size: {UI_FONT_PX}px; }}
 html, body, [class*="css"] {{
-    font-family: 'Inter', 'DM Sans', 'Segoe UI', Arial, sans-serif;
-    font-size: 15px;
+    font-family: 'Inter', 'Noto Sans', 'DejaVu Sans', 'Segoe UI', Arial,
+                 'Noto Color Emoji', 'Apple Color Emoji', sans-serif;
 }}
+
+/* ── Buttons: high contrast, large touch/click target ── */
+button[data-testid="stBaseButton-primary"],
+button[data-testid="stBaseButton-secondary"] {{
+    min-height: 3.1rem; font-size: 1.05rem; font-weight: 700;
+    border-radius: 10px; border: 2px solid #00796B !important;
+}}
+button[data-testid="stBaseButton-primary"] {{
+    background: #00796B !important; color: #FFFFFF !important;
+}}
+button[data-testid="stBaseButton-primary"] * {{ color: #FFFFFF !important; }}
+button[data-testid="stBaseButton-secondary"] {{
+    background: #FFFFFF !important; color: #004D40 !important;
+}}
+button[data-testid="stBaseButton-secondary"] * {{ color: #004D40 !important; }}
+button[data-testid="stBaseButton-primary"]:hover,
+button[data-testid="stBaseButton-secondary"]:hover {{
+    background: #B2DFDB !important; border-color: #004D40 !important;
+}}
+button[data-testid="stBaseButton-primary"]:hover * {{ color: #004D40 !important; }}
+/* sidebar buttons: white fill + dark text (readable on the dark sidebar) */
+[data-testid="stSidebar"] button,
+[data-testid="stSidebar"] .stButton > button,
+[data-testid="stSidebar"] [data-testid^="stBaseButton"] {{
+    background: #FFFFFF !important; border: 2px solid #00BCD4 !important;
+    min-height: 3rem; font-weight: 700;
+}}
+[data-testid="stSidebar"] button *,
+[data-testid="stSidebar"] .stButton > button *,
+[data-testid="stSidebar"] [data-testid^="stBaseButton"] * {{
+    color: #1C1C1E !important; -webkit-text-fill-color: #1C1C1E !important;
+    font-size: 1.05rem !important; font-weight: 700 !important;
+}}
+[data-testid="stSidebar"] button:hover {{ background: #B2EBF2 !important; }}
 
 /* ── Sidebar ── */
 section[data-testid="stSidebar"] {{
@@ -155,6 +199,13 @@ section[data-testid="stSidebar"] .stFileUploader label,
 section[data-testid="stSidebar"] .stSelectbox label {{
     font-size: 0.78rem; letter-spacing: 0.05em; text-transform: uppercase;
     color: #BDC3C7 !important;
+}}
+
+section[data-testid="stSidebar"] [data-testid^="stAlert"] {{
+    background: #E0F7FA !important; border: 1px solid #00BCD4 !important;
+}}
+section[data-testid="stSidebar"] [data-testid^="stAlert"] * {{
+    color: #1C1C1E !important; font-weight: 600;
 }}
 
 /* ── Tab bar ── */
@@ -614,12 +665,12 @@ def _render_landing() -> None:
   <div style="font-size:1.15rem;font-weight:700;color:#1C1C1E;margin-bottom:8px;">
     Upload CSV File
   </div>
-  <div style="font-size:.9rem;color:#546E7A;line-height:1.7;margin-bottom:20px;">
+  <div style="font-size:1rem;color:#37474F;line-height:1.7;margin-bottom:20px;">
     Analyse a session log exported from the ECMO device via USB stick.
     Supports multiple files, case comparison, cohort analysis,
     and retrospective risk prediction.
   </div>
-  <div style="font-size:.82rem;color:#00897B;font-weight:600;">
+  <div style="font-size:.95rem;color:#00695C;font-weight:600;">
     ✓ Full retrospective analysis<br>
     ✓ Multi-case comparison<br>
     ✓ Works without the device connected<br>
@@ -641,12 +692,12 @@ def _render_landing() -> None:
   <div style="font-size:1.15rem;font-weight:700;color:#1C1C1E;margin-bottom:8px;">
     Live Monitoring
   </div>
-  <div style="font-size:.9rem;color:#546E7A;line-height:1.7;margin-bottom:20px;">
-    Connect to the VitalFlow device via RJ45 and monitor data in real time.
+  <div style="font-size:1rem;color:#37474F;line-height:1.7;margin-bottom:20px;">
+    Connect to the VitalFlow console through its serial data port (RJ45 → RS232 → USB) and monitor data in real time.
     Clinical alerts fire automatically as data arrives.
     Also supports simulation mode for demo without a device.
   </div>
-  <div style="font-size:.82rem;color:#00897B;font-weight:600;">
+  <div style="font-size:.95rem;color:#00695C;font-weight:600;">
     ✓ Real-time clinical alerts<br>
     ✓ Live trends on second monitor<br>
     ✓ Simulation mode (no device needed)<br>
@@ -661,7 +712,7 @@ def _render_landing() -> None:
 
     # ── Footer ────────────────────────────────────────────────────────────────
     st.markdown(
-        "<p style='text-align:center;color:#BDC3C7;font-size:.75rem;margin-top:36px;'>"
+        "<p style='text-align:center;color:#78909C;font-size:.85rem;margin-top:36px;'>"
         "Compatible with Medtronic · Xenios · Maquet · Getinge device exports"
         "</p>",
         unsafe_allow_html=True,
@@ -896,7 +947,7 @@ def _render_live_page(db: VFDatabase) -> None:
   <span style="font-size:1.6rem;">📡</span>
   <div>
     <div style="font-size:1.4rem;font-weight:700;color:#1C1C1E;">Live Monitor</div>
-    <div style="font-size:.85rem;color:#546E7A;">Real-time data from VitalFlow device via RJ45</div>
+    <div style="font-size:.85rem;color:#546E7A;">Real-time data from the VitalFlow console serial port (RJ45 → RS232 → USB)</div>
   </div>
 </div>""", unsafe_allow_html=True)
 
@@ -906,6 +957,99 @@ def _render_live_page(db: VFDatabase) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 # Tab: Live Monitor  (NEW — real-time data via TCP/RJ45 or simulation)
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _serial_status_panel(rx) -> None:
+    """Health of the serial link: one banner always, details in an expander."""
+    s = rx.status()
+    age_b, age_f = s["seconds_since_bytes"], s["seconds_since_frame"]
+    up = time.time() - rx.started_at
+    rejected = sum(s["rejected"].values())
+
+    if not s["connected"]:
+        level, text = "err", f"Serial port not open — {s['error'] or 'waiting…'}"
+    elif s["bytes_rx"] == 0 and up > 5:
+        level, text = "warn", ("Port open but no bytes received. Check: Data streaming ON in the "
+                               "console (Menu → Advanced settings → Data Export) · cable chain RJ45→RS232 + null-modem + USB adapter · "
+                               "cables fully inserted · correct port selected.")
+    elif s["frames_ok"] == 0 and up > 5:
+        level, text = "warn", ("Bytes are arriving but no valid message was decoded "
+                               f"({s['bytes_rx']:,} bytes, {rejected} rejected). "
+                               "Check the baud rate (115200) and send the raw recording for analysis.")
+    elif age_f is not None and age_f > 10:
+        level, text = "warn", f"No message for {age_f:.0f} s — console stopped streaming or cable disconnected."
+    elif s["frames_ok"] > 0:
+        level, text = "ok", f"Receiving data — {s['frames_ok']:,} messages decoded, last {age_f or 0:.0f} s ago."
+    else:
+        level, text = "info", "Waiting for the first message…"
+    colors = {"ok": ("#E8F5E9", "#66BB6A", "#1B5E20"), "info": ("#E3F2FD", "#64B5F6", "#0D47A1"),
+              "warn": ("#FFF8E1", "#FFB300", "#5D4037"), "err": ("#FFEBEE", "#EF5350", "#B71C1C")}
+    bg, bd, fg = colors[level]
+    st.markdown(f'<div style="background:{bg};border:1.5px solid {bd};border-radius:10px;'
+                f'padding:10px 16px;margin:6px 0 10px;color:{fg};font-weight:600;">{text}</div>',
+                unsafe_allow_html=True)
+    if s["crc_mode"] == "unverified":
+        st.warning("CRC32 could not be verified (the algorithm in the console document is not "
+                   "specified). Frames are accepted on structure only; compare with the USB export.")
+
+    with st.expander("Serial link details", expanded=level in ("warn", "err")):
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Messages OK", f"{s['frames_ok']:,}")
+        c2.metric("Rejected", f"{rejected:,}")
+        c3.metric("Bytes received", f"{s['bytes_rx']:,}")
+        c4.metric("Rows stored", f"{s['rows_pushed']:,}")
+        st.caption(
+            f"Port {s['port']} · {s['baudrate']} baud 8N1 · CRC: {s['crc_mode']}"
+            f"{' (' + s['crc_variant'] + ')' if s['crc_variant'] else ''} · numbers: {s['byte_order']} · "
+            f"messages {s['msg_counts'] or '—'} · resyncs {s['resyncs']} · "
+            f"time fallbacks {s['ts_fallbacks']}")
+        if s["rejected"]:
+            st.caption(f"Rejected by reason: {s['rejected']}")
+        if s["alarm_texts"]:
+            st.caption(f"'Overall alarm status' values seen: {s['alarm_texts']}")
+        if s["rawlog"]:
+            st.caption(f"Raw recording: {s['rawlog']}")
+
+
+def _console_info_panel(rx) -> None:
+    """Device information and alarm limits sent by the console (messages B–E)."""
+    s = rx.status()
+    m = s["meta"]
+    if not any(k in m for k in "BCDE"):
+        return
+    with st.expander("Console information (from the data stream)", expanded=False):
+        b, d, e, a = m.get("B", {}), m.get("D", {}), m.get("E", {}), m.get("A", {})
+        info = {
+            "Console S/N": b.get("deviceId"), "GUI software": b.get("guiSwVersion"),
+            "System controller": b.get("scSwVersion"), "Motor controller": b.get("mcSwVersion"),
+            "Oxygenator connected": b.get("oxyConnected"), "Oxygenator ID": b.get("oxyId"),
+            "Case number": e.get("caseNumber"), "Battery 1": e.get("batteryHealth1"),
+            "Battery 2": e.get("batteryHealth2"), "Bubble alarm": d.get("bubbleAlarmActive"),
+            "Technical fault": d.get("technicalFault") or "none",
+            "System issue": e.get("systemIssue") or "none",
+            "Mains power": a.get("powerAttached"), "Mute": a.get("muteActive"),
+            "Override": a.get("overrideActive"),
+        }
+        st.dataframe(pd.DataFrame({"Item": list(info), "Value": [("—" if v is None else str(v)) for v in info.values()]}),
+                     hide_index=True, use_container_width=True)
+        c = m.get("C", {})
+        lim = [
+            ("Flow (L/min)", b.get("flowLimitLow"), b.get("flowLimitHigh")),
+            ("Pre-oxygenator pressure (mmHg)", c.get("pressureInLimitLow"), c.get("pressureInLimitHigh")),
+            ("Post-oxygenator pressure (mmHg)", c.get("pressureOutLimitLow"), c.get("pressureOutLimitHigh")),
+            ("Delta pressure (mmHg)", c.get("pressureDeltaLimitLow"), c.get("pressureDeltaLimitHigh")),
+            ("Pre-oxygenator saturation", c.get("so2InLimitLow"), c.get("so2InLimitHigh")),
+            ("Post-oxygenator saturation", c.get("so2OutLimitLow"), None),
+            ("Outlet temperature (°C)", d.get("temperatureOutLimitLow"), d.get("temperatureOutLimitHigh")),
+        ]
+        st.markdown("**Alarm limits set on the console** (A = auto, D = disabled)")
+        st.dataframe(pd.DataFrame(lim, columns=["Parameter", "Low", "High"]).fillna("—"),
+                     hide_index=True, use_container_width=True)
+        if s["events"]:
+            st.markdown("**Recent status changes**")
+            ev = [{"Time": datetime.fromtimestamp(t).strftime("%H:%M:%S"), "Item": n,
+                   "From": str(o), "To": str(v)} for t, n, o, v in reversed(s["events"][-15:])]
+            st.dataframe(pd.DataFrame(ev), hide_index=True, use_container_width=True)
+
 
 def _tab_live_monitor(db: VFDatabase) -> None:
     """
@@ -923,17 +1067,61 @@ def _tab_live_monitor(db: VFDatabase) -> None:
         # ── Connection setup wizard ───────────────────────────────────────────
         st.markdown("### Connection Setup")
 
+        _ports = vser.list_serial_ports()
+        _usb = [d for d, _ in _ports if any(t in d for t in ("USB", "ACM", "usb"))]
         mode = st.radio(
             "Select data source",
-            options=["simulation", "tcp_live"],
-            format_func=lambda x: "🟢 Simulation mode (demo — no device needed)"
-                                   if x == "simulation"
-                                   else "🔵 VitalFlow device via RJ45 cable",
+            options=["simulation", "serial", "tcp_live"],
+            index=1 if _usb else 0,
+            format_func=lambda x: {
+                "simulation": "🟢 Simulation (demo — no device needed)",
+                "serial":     "🔵 VitalFlow console — serial cable (RJ45 → RS232 → USB)",
+                "tcp_live":   "🌐 Network gateway (HL7 / JSON over TCP) — advanced",
+            }[x],
             horizontal=True,
             key="live_src_radio",
         )
 
-        if mode == "tcp_live":
+        serial_port, serial_baud = "", 115200
+        if mode == "serial":
+            st.markdown("#### Before connecting — follow these steps")
+            st.markdown("""
+<div style="background:#FFF8E1;border:1px solid #FFD54F;border-radius:10px;
+            padding:16px 20px;margin-bottom:16px;">
+  <div style="font-weight:700;color:#5D4037;margin-bottom:10px;font-size:1.05rem;">
+    🔌 Connection checklist (VitalFlow IFU, Appendix B)
+  </div>
+  <ol style="color:#4E342E;line-height:2.1;margin:0;">
+    <li>On the console: <strong>Menu → Advanced settings → Data Export</strong>
+        (service passcode required) and switch <strong>Data streaming ON</strong>.</li>
+    <li>Plug an <strong>RJ45-to-RS232 cable</strong> into the console RJ45 data port
+        (the side USB port of the console is only for USB flash drives — do not use it).</li>
+    <li>Add a <strong>null-modem adapter</strong> (skip it only if already built into a cable).</li>
+    <li>Connect an <strong>RS232-to-USB adapter</strong> to a USB port of this computer.</li>
+    <li>Select the port below. Fixed settings: <strong>115200 baud, 8 data bits,
+        no parity, 1 stop bit, no flow control</strong>.</li>
+  </ol>
+</div>""", unsafe_allow_html=True)
+            if _ports:
+                labels = {d: f"{d} — {desc}" if desc and desc != "n/a" else d for d, desc in _ports}
+                options = [d for d, _ in _ports]
+                serial_port = st.selectbox(
+                    "Serial port", options, format_func=lambda d: labels[d],
+                    index=options.index(_usb[0]) if _usb else 0, key="live_serial_port")
+            else:
+                st.warning("No serial port detected. Plug in the RS232-to-USB adapter, "
+                           "then press the button below to search again.")
+                serial_port = st.text_input("Serial port (manual)", value="/dev/ttyUSB0",
+                                            key="live_serial_port_manual")
+            with st.expander("Advanced"):
+                serial_baud = st.number_input("Baud rate", value=115200, step=1,
+                                              min_value=1200, key="live_serial_baud",
+                                              help="The console uses 115200.")
+            st.caption("This program only listens: it never sends anything to the console. "
+                       "A raw copy of every received byte is saved in the data folder "
+                       "for later checking.")
+            device_ip, device_port = "", 0
+        elif mode == "tcp_live":
             st.markdown("#### Before connecting — follow these steps")
             st.markdown("""
 <div style="background:#FFF8E1;border:1px solid #FFD54F;border-radius:10px;
@@ -942,13 +1130,12 @@ def _tab_live_monitor(db: VFDatabase) -> None:
     🔌 Physical connection checklist
   </div>
   <ol style="color:#4E342E;line-height:2.2;margin:0;font-size:.93rem;">
-    <li>Take the <strong>RJ45 Ethernet cable</strong> (standard network cable).</li>
-    <li>Plug one end into the <strong>VitalFlow MC3 data port</strong>
-        (labelled "LAN" or "ETH" on the rear panel).</li>
-    <li>Plug the other end into your <strong>Raspberry Pi / computer</strong>
-        network port or a network switch.</li>
+    <li>Use this option <strong>only</strong> if a gateway or converter publishes the
+        console data on the network (HL7 over MLLP, or JSON lines over TCP).</li>
+    <li>The VitalFlow console itself has <strong>no Ethernet port</strong>:
+        its RJ45 data port is a serial port — use the serial option instead.</li>
+    <li>Enter the <strong>IP address and port</strong> of the gateway below.</li>
     <li>Make sure both devices are on the <strong>same network</strong>.</li>
-    <li>Verify the <strong>link LED</strong> on both ends is green or amber.</li>
   </ol>
 </div>""", unsafe_allow_html=True)
 
@@ -959,13 +1146,13 @@ def _tab_live_monitor(db: VFDatabase) -> None:
                     value=st.session_state.get("last_device_ip", "192.168.1.100"),
                     placeholder="e.g. 192.168.1.100",
                     key="live_ip_input",
-                    help="Find this in the VitalFlow network settings menu.",
+                    help="Address of the gateway that publishes the data.",
                 )
             with col_port:
                 device_port = st.number_input(
                     "Port", value=8080, min_value=1, max_value=65535,
                     key="live_port_input",
-                    help="Default: 8080. Check VitalFlow documentation.",
+                    help="Default: 8080. Check the gateway documentation.",
                 )
         else:
             device_ip, device_port = "127.0.0.1", 0
@@ -992,10 +1179,15 @@ def _tab_live_monitor(db: VFDatabase) -> None:
         if st.button("▶ Start Live Stream", type="primary",
                      use_container_width=True, key="btn_start_live"):
             st.session_state.live_last_error = ""
-            with st.spinner("Connecting…" if mode == "tcp_live" else "Starting simulation…"):
+            with st.spinner("Starting simulation…" if mode == "simulation" else "Connecting…"):
                 try:
                     if mode == "simulation":
                         start_simulated_receiver(db)
+                        st.session_state.live_mode = True
+                    elif mode == "serial":
+                        if not serial_port:
+                            raise ValueError("No serial port selected.")
+                        start_serial_receiver(db, serial_port, int(serial_baud))
                         st.session_state.live_mode = True
                     else:
                         st.session_state["last_device_ip"] = device_ip
@@ -1003,7 +1195,11 @@ def _tab_live_monitor(db: VFDatabase) -> None:
                         st.session_state.live_mode = True
                 except Exception as exc:
                     err = str(exc)
-                    if "Connection refused" in err:
+                    if mode == "serial":
+                        msg = (f"Cannot start the serial receiver on {serial_port}: {err}. "
+                               "Check that the adapter is plugged in and that no other "
+                               "program is using the port.")
+                    elif "Connection refused" in err:
                         msg = (f"Connection refused at {device_ip}:{device_port}. "
                                "Device reachable but not accepting connections. "
                                "Check port number or device network settings.")
@@ -1025,8 +1221,12 @@ def _tab_live_monitor(db: VFDatabase) -> None:
     # ── Stream running — live display ─────────────────────────────────────────
     status_col, stop_col = st.columns([5, 1])
     with status_col:
-        is_sim = st.session_state.get("live_src_radio", "simulation") == "simulation"
-        label  = "🟢 Simulation active" if is_sim else "🔵 VitalFlow device connected"
+        rx    = get_live_receiver()
+        kind  = ("serial" if isinstance(rx, vser.SerialReceiver)
+                 else "sim" if rx.__class__.__name__ == "SimulatedReceiver" else "tcp")
+        label = {"sim": "🟢 Simulation active",
+                 "serial": "🔵 VitalFlow console — serial link",
+                 "tcp": "🌐 Network gateway"}[kind]
         st.markdown(
             f'<div style="background:#E0F7FA;border:1px solid #00BCD4;border-radius:8px;'
             f'padding:8px 16px;font-size:.9rem;font-weight:600;color:#006064;">'
@@ -1049,6 +1249,9 @@ def _tab_live_monitor(db: VFDatabase) -> None:
         format_func=lambda x: f"Every {x}s", key="live_refresh_sel",
     )
 
+    if kind == "serial":
+        _serial_status_panel(rx)
+
     live_df = buf.get_dataframe(last_n=14400)
     if live_df.empty:
         st.info("⏳ Waiting for first data packet…")
@@ -1059,6 +1262,8 @@ def _tab_live_monitor(db: VFDatabase) -> None:
     _cockpit(live_df, "lv", live=True)
     with st.expander("Current readings", expanded=False):
         _kpi_row(live_df, "Current Readings")
+    if kind == "serial":
+        _console_info_panel(rx)
 
     # Safe auto-rerun
     _time.sleep(refresh_sec)

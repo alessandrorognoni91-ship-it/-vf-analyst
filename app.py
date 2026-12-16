@@ -201,6 +201,37 @@ section[data-testid="stSidebar"] .stSelectbox label {{
     color: #BDC3C7 !important;
 }}
 
+
+/* sidebar form widgets: white fill + dark text (selectbox, multiselect, inputs, uploader) */
+section[data-testid="stSidebar"] [data-baseweb="select"] > div,
+section[data-testid="stSidebar"] [data-baseweb="input"],
+section[data-testid="stSidebar"] [data-baseweb="base-input"],
+section[data-testid="stSidebar"] input,
+section[data-testid="stSidebar"] textarea {{
+    background: #FFFFFF !important; border-color: #00BCD4 !important;
+}}
+section[data-testid="stSidebar"] [data-baseweb="select"] *,
+section[data-testid="stSidebar"] [data-baseweb="input"] *,
+section[data-testid="stSidebar"] input,
+section[data-testid="stSidebar"] textarea {{
+    color: #1C1C1E !important; -webkit-text-fill-color: #1C1C1E !important;
+    font-weight: 600;
+}}
+section[data-testid="stSidebar"] [data-baseweb="select"] svg {{ fill: #1C1C1E !important; }}
+section[data-testid="stSidebar"] [data-baseweb="tag"] {{ background: #B2EBF2 !important; }}
+section[data-testid="stSidebar"] [data-testid="stFileUploaderFile"] * ,
+section[data-testid="stSidebar"] [data-testid="stFileUploaderFileName"],
+section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] * {{
+    color: #1C1C1E !important; -webkit-text-fill-color: #1C1C1E !important;
+}}
+/* dropdown option lists (rendered outside the sidebar) */
+[data-baseweb="popover"] [role="option"], [data-baseweb="popover"] li {{
+    color: #1C1C1E !important; background: #FFFFFF !important;
+}}
+[data-baseweb="popover"] [role="option"]:hover, [data-baseweb="popover"] [aria-selected="true"] {{
+    background: #B2EBF2 !important;
+}}
+
 section[data-testid="stSidebar"] [data-testid^="stAlert"] {{
     background: #E0F7FA !important; border: 1px solid #00BCD4 !important;
 }}
@@ -1382,6 +1413,13 @@ def _trend_controls(df: pd.DataFrame, key: str, live: bool = False) -> pd.DataFr
     return d
 
 
+
+def _plot(fig, key: str | None = None) -> None:
+    """st.plotly_chart with a guaranteed-unique element key (avoids DuplicateElementId)."""
+    n = st.session_state.get("_plot_ctr", 0) + 1
+    st.session_state["_plot_ctr"] = n
+    st.plotly_chart(fig, use_container_width=True, key=f"plot_{n}" if key is None else f"{key}_{n}")
+
 def _trend_section(df: pd.DataFrame, cols: list, key: str, live: bool = False,
                    row_h: int = 210) -> None:
     view = _trend_controls(df, key, live)
@@ -1389,7 +1427,7 @@ def _trend_section(df: pd.DataFrame, cols: list, key: str, live: bool = False,
     if view.empty or not cols:
         st.info("No data to plot in this selection.")
         return
-    st.plotly_chart(_trend_figure(view, cols, row_h), use_container_width=True)
+    _plot(_trend_figure(view, cols, row_h))
 
 
 def _run_rules(df: pd.DataFrame, save_kwargs: Optional[dict] = None):
@@ -1636,7 +1674,7 @@ def _cockpit(df: pd.DataFrame, key: str, live: bool = False) -> None:
             fig.update_layout(**CHART_BASE_SUB, height=280, yaxis=dict(range=[0, 100], title="Index 0-100"),
                               legend=dict(orientation="h", y=-0.2))
             _gap_axes(fig, pp.find_recordings(norm), 1)
-            st.plotly_chart(fig, use_container_width=True)
+            _plot(fig)
 
     st.markdown("#### Active alerts")
     enriched, summaries = run_all_rules(norm)
@@ -1805,7 +1843,7 @@ def _render_limits_overlay(meas_df: pd.DataFrame, cols: list[str]) -> None:
                     annotation_position="right",
                     annotation_font=dict(size=12, color=C["alarm"]),
                 )
-        st.plotly_chart(fig, use_container_width=True)
+        _plot(fig)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1877,7 +1915,7 @@ def _tab_distributions(meas_df: pd.DataFrame) -> None:
                 height=460,
             )
             fig_c.update_traces(textfont_size=12)
-            st.plotly_chart(fig_c, use_container_width=True)
+            _plot(fig_c)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1949,7 +1987,7 @@ def _tab_alarms(alarm_df: pd.DataFrame, meas_df: pd.DataFrame) -> None:
                 showlegend=False,
             ))
         fig_b.update_layout(margin=dict(l=55, r=20, t=60, b=70))
-        st.plotly_chart(fig_b, use_container_width=True)
+        _plot(fig_b)
 
     # ── Detailed log in expander ──────────────────────────────────────────────
     with st.expander("📋 Detailed Alarm Log — all events (Advanced)", expanded=False):
@@ -2084,7 +2122,7 @@ def _tab_compare(
     fig.update_layout(
         legend=dict(orientation="h", y=-0.18, x=0, font=dict(size=13)),
     )
-    st.plotly_chart(fig, use_container_width=True)
+    _plot(fig)
 
     # ── Alarm rate bar ────────────────────────────────────────────────────────
     st.markdown("### Alarm Rate per Case")
@@ -2118,7 +2156,7 @@ def _tab_compare(
             marker_color=r["color"],
             showlegend=False,
         ))
-    st.plotly_chart(fig_b, use_container_width=True)
+    _plot(fig_b)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2189,7 +2227,7 @@ def _tab_cohort(
             title_text=y_lbl, title_font=dict(size=14),
             tickfont=dict(size=13), showgrid=True, gridcolor=C["grid"],
         )
-        st.plotly_chart(fig, use_container_width=True)
+        _plot(fig)
 
     # Alarm frequency table + chart
     st.markdown("### Alarm Frequency Across Cases")
@@ -2328,7 +2366,7 @@ def _tab_early_warning(meas_df: pd.DataFrame) -> None:
                    ticktext=["Off", "Active"], tickfont=dict(size=12)),
     )
     _gap_axes(fig, pp.find_recordings(enriched_df), 1)
-    st.plotly_chart(fig, use_container_width=True)
+    _plot(fig)
 
     # ── Evidence & limits ─────────────────────────────────────────────────────
     with st.expander("📚 Evidence base and limits of these alerts", expanded=False):
@@ -2488,7 +2526,7 @@ def _tab_risk(
             xaxis=dict(range=[0, 110], tickfont=dict(size=12)),
             margin=dict(l=260, r=60, t=60, b=50),
         )
-        st.plotly_chart(fig_fi, use_container_width=True)
+        _plot(fig_fi)
 
         with st.expander("💬 Clinical interpretation", expanded=True):
             st.markdown(model.explain())
@@ -2585,7 +2623,7 @@ def _tab_risk(
         )
 
     fig_risk.update_layout(legend=dict(orientation="h", y=-0.22, x=0))
-    st.plotly_chart(fig_risk, use_container_width=True)
+    _plot(fig_risk)
 
     # Predicted vs actual
     if "alarm_active" in pred_result.columns:
@@ -2628,7 +2666,7 @@ def _tab_risk(
         fig_c.update_xaxes(showgrid=True, gridcolor=C["grid"], tickfont=dict(size=12))
         fig_c.update_yaxes(showgrid=True, gridcolor=C["grid"], tickfont=dict(size=12))
         fig_c.update_xaxes(title_text="Date / Time", title_font=dict(size=13), row=2, col=1)
-        st.plotly_chart(fig_c, use_container_width=True)
+        _plot(fig_c)
 
     with st.expander("⚠️ Clinical Disclaimer", expanded=False):
         st.warning(
@@ -2781,6 +2819,7 @@ def _render_interop_export(db: VFDatabase, session_id: int, row: pd.Series) -> N
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    st.session_state["_plot_ctr"] = 0
     _inject_css()
     _init_state()
     db = st.session_state.db

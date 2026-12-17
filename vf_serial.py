@@ -344,6 +344,9 @@ def _plausible_a(v: dict) -> int:
     return score
 
 
+MIN_PLAUSIBLE_A = 6   # of 9 numeric fields of Message A must be in a physical range
+
+
 class ParsedMessage:
     __slots__ = ("msg", "seq", "fields", "rx_time", "endian")
 
@@ -409,6 +412,11 @@ class MessageParser:
             else:
                 endian = hint
         fields = self._unpack(msg, payload, endian)
+        if msg == "A" and _plausible_a(fields) < MIN_PLAUSIBLE_A:
+            # structurally valid frame but the numbers are not physical values:
+            # never show them (wrong byte order / layout / noise).
+            s["reject_implausible"] += 1
+            return None
         s["ok"] += 1
         self.msg_counts[msg] += 1
         return ParsedMessage(msg, seq, fields, rx_time, endian)
